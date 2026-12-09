@@ -71,6 +71,63 @@ namespace Ezereal
 
         [SerializeField] float speedFactor = 0f; // Leave at zero. Responsible for smooth acceleration and near-top-speed slowdown.
 
+        // ---- Car VR : entrées VR (ajout) -----------------------------------------------
+        // Le clavier (ZQSD / fleches) continue de marcher : on combine clavier + VR.
+        [Header("Car VR (entrées VR)")]
+        [Tooltip("En VR, l'angle des roues suit directement le volant (sans lissage ni réduction avec la vitesse).")]
+        public bool vrDirectSteering = true;
+        [SerializeField] float keyboardAccelerationValue = 0f;
+        [SerializeField] float keyboardBrakeValue = 0f;
+        [SerializeField] float keyboardSteerValue = 0f;
+        [SerializeField] float vrAccelerationValue = 0f;
+        [SerializeField] float vrBrakeValue = 0f;
+        [SerializeField] float vrSteerValue = 0f;
+        [SerializeField] bool vrSteeringActive = false;
+        bool brakeLightsOn = false;
+
+        public Transform SteeringWheel => steeringWheel;
+        public float MaxSteeringWheelRotation => maxSteeringWheelRotation;
+        public bool VRSteeringActive => vrSteeringActive;
+
+        /// <summary>Gâchettes VR (0..1). Combinées avec le clavier (on prend la plus forte).</summary>
+        public void SetVRPedals(float acceleration, float brake)
+        {
+            vrAccelerationValue = Mathf.Clamp01(acceleration);
+            vrBrakeValue = Mathf.Clamp01(brake);
+        }
+
+        /// <summary>Volant VR. active = au moins une main tient le volant. steer : -1 (gauche) .. 1 (droite).</summary>
+        public void SetVRSteering(bool active, float steer)
+        {
+            vrSteeringActive = active;
+            vrSteerValue = Mathf.Clamp(steer, -1f, 1f);
+        }
+
+        /// <summary>Rotation actuelle du volant (degrés autour de son axe), déduite de l'angle des roues.</summary>
+        public float GetSteeringWheelRotationFromWheels()
+        {
+            float normalized = Mathf.Clamp(currentSteerAngle, -maxSteerAngle, maxSteerAngle);
+            return Mathf.Lerp(maxSteeringWheelRotation, -maxSteeringWheelRotation, (normalized + maxSteerAngle) / (2 * maxSteerAngle));
+        }
+
+        public void ShiftUp() => OnUpShift();
+        public void ShiftDown() => OnDownShift();
+
+        void CombineInputs()
+        {
+            currentAccelerationValue = Mathf.Max(keyboardAccelerationValue, vrAccelerationValue);
+            currentBrakeValue = Mathf.Max(keyboardBrakeValue, vrBrakeValue);
+
+            bool shouldBrakeLightsBeOn = isStarted && currentBrakeValue > 0f;
+            if (shouldBrakeLightsBeOn != brakeLightsOn && ezerealLightController != null)
+            {
+                if (shouldBrakeLightsBeOn) ezerealLightController.BrakeLightsOn();
+                else ezerealLightController.BrakeLightsOff();
+            }
+            brakeLightsOn = shouldBrakeLightsBeOn;
+        }
+        // ---------------------------------------------------------------------------------
+
         private void Awake()
         {
             wheels = new WheelCollider[]
@@ -161,7 +218,7 @@ namespace Ezereal
 
         void OnAccelerate(InputValue accelerationValue)
         {
-            currentAccelerationValue = accelerationValue.Get<float>();
+            keyboardAccelerationValue = accelerationValue.Get<float>(); // Car VR : valeur clavier, combinée dans CombineInputs()
             //Debug.Log("Acceleration: " + currentAccelerationValue.ToString());
         }
 
@@ -248,20 +305,7 @@ namespace Ezereal
 
         void OnBrake(InputValue brakeValue)
         {
-            currentBrakeValue = brakeValue.Get<float>();
-            //Debug.Log("Brake:" + currentBrakeValue.ToString());
-
-            if (isStarted && ezerealLightController != null)
-            {
-                if (currentBrakeValue > 0)
-                {
-                    ezerealLightController.BrakeLightsOn();
-                }
-                else
-                {
-                    ezerealLightController.BrakeLightsOff();
-                }
-            }
+            keyboardBrakeValue = brakeValue.Get<float>(); // Car VR : valeur clavier, combinée dans CombineInputs() (feux stop gérés là-bas)
         }
 
         void Braking()
@@ -331,14 +375,25 @@ namespace Ezereal
 
         void OnSteer(InputValue turnValue)
         {
-            targetSteerAngle = turnValue.Get<float>() * maxSteerAngle;
+            keyboardSteerValue = turnValue.Get<float>(); // Car VR : clavier, utilisé quand personne ne tient le volant VR
         }
 
         void Steering()
         {
-            float adjustedspeedFactor = Mathf.InverseLerp(20, maxForwardSpeed, currentSpeed); //minimum speed affecting steerAngle is 20
-            float adjustedTurnAngle = targetSteerAngle * (1 - adjustedspeedFactor); //based on current speed.
-            currentSteerAngle = Mathf.Lerp(currentSteerAngle, adjustedTurnAngle, Time.deltaTime * steeringSpeed);
+            if (vrSteeringActive && vrDirectSteering)
+            {
+                // Car VR : les roues suivent directement le volant tenu par les mains
+                targetSteerAngle = vrSteerValue * maxSteerAngle;
+                currentSteerAngle = targetSteerAngle;
+            }
+            else
+            {
+                targetSteerAngle = (vrSteeringActive ? vrSteerValue : keyboardSteerValue) * maxSteerAngle;
+
+                float adjustedspeedFactor = Mathf.InverseLerp(20, maxForwardSpeed, currentSpeed); //minimum speed affecting steerAngle is 20
+                float adjustedTurnAngle = targetSteerAngle * (1 - adjustedspeedFactor); //based on current speed.
+                currentSteerAngle = Mathf.Lerp(currentSteerAngle, adjustedTurnAngle, Time.deltaTime * steeringSpeed);
+            }
 
             frontLeftWheelCollider.steerAngle = currentSteerAngle;
             frontRightWheelCollider.steerAngle = currentSteerAngle;
@@ -416,6 +471,8 @@ namespace Ezereal
 
         private void FixedUpdate()
         {
+            CombineInputs(); // Car VR : clavier + manettes VR
+
             Acceleration();
 
             Braking();
@@ -473,6 +530,8 @@ namespace Ezereal
 
         void RotateSteeringWheel()
         {
+            if (vrSteeringActive) return; // Car VR : c'est le script VR (les mains) qui fait tourner le volant
+
             float currentXAngle = steeringWheel.transform.localEulerAngles.x; // Maximum steer angle in degrees
 
             // Calculate the rotation based on the steer angle
