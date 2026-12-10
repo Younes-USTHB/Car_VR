@@ -166,10 +166,23 @@ namespace Ezereal
         public void ShiftUp() => OnUpShift();
         public void ShiftDown() => OnDownShift();
 
+        [Header("Car VR : conduite")]
+        [Tooltip("Ralentissement automatique quand aucune pédale n'est appuyée (remplace decelerationSpeed). 0 = la voiture roule en roue libre sans freiner.")]
+        public float ralentissementAuto = 0f;
+        [Tooltip("Frein (gâchette gauche / S) maintenu à l'arrêt = passe en marche arrière ; il sert alors d'accélérateur arrière. Accélérateur à l'arrêt = repasse en marche avant.")]
+        public bool marcheArriereAvecFrein = true;
+        [Tooltip("En dessous de cette vitesse (km/h), la voiture est considérée à l'arrêt pour changer de sens.")]
+        public float vitesseArretKmh = 2f;
+        [Tooltip("Temps (s) qu'il faut garder la pédale appuyée à l'arrêt avant de changer de sens.")]
+        public float delaiChangementSens = 0.3f;
+        float tempsAvantChangementSens;
+
         void CombineInputs()
         {
             currentAccelerationValue = Mathf.Max(keyboardAccelerationValue, vrAccelerationValue);
             currentBrakeValue = Mathf.Max(keyboardBrakeValue, vrBrakeValue);
+
+            if (marcheArriereAvecFrein) GererMarcheArriereAvecFrein();
 
             bool shouldBrakeLightsBeOn = isStarted && currentBrakeValue > 0f;
             if (shouldBrakeLightsBeOn != brakeLightsOn && ezerealLightController != null)
@@ -178,6 +191,45 @@ namespace Ezereal
                 else ezerealLightController.BrakeLightsOff();
             }
             brakeLightsOn = shouldBrakeLightsBeOn;
+        }
+
+        /// <summary>
+        /// Car VR : marche arrière sur la pédale de frein.
+        /// En marche avant : frein = freiner ; à l'arrêt, frein maintenu = passe en R.
+        /// En marche arrière : frein = reculer, accélérateur = freiner ; à l'arrêt, accélérateur maintenu = repasse en D.
+        /// </summary>
+        void GererMarcheArriereAvecFrein()
+        {
+            float pedaleAccelerateur = currentAccelerationValue;
+            float pedaleFrein = currentBrakeValue;
+            bool aLArret = Mathf.Abs(currentSpeed) < vitesseArretKmh;
+
+            bool veutChangerDeSens =
+                aLArret &&
+                ((currentGear == AutomaticGears.Drive && pedaleFrein > 0.1f && pedaleAccelerateur < 0.05f) ||
+                 (currentGear == AutomaticGears.Reverse && pedaleAccelerateur > 0.1f && pedaleFrein < 0.05f));
+
+            if (veutChangerDeSens)
+            {
+                tempsAvantChangementSens += Time.fixedDeltaTime;
+                if (tempsAvantChangementSens >= delaiChangementSens)
+                {
+                    if (currentGear == AutomaticGears.Drive) { OnDownShift(); OnDownShift(); } // D -> N -> R
+                    else { OnUpShift(); OnUpShift(); }                                         // R -> N -> D
+                    tempsAvantChangementSens = 0f;
+                }
+            }
+            else
+            {
+                tempsAvantChangementSens = 0f;
+            }
+
+            if (currentGear == AutomaticGears.Reverse)
+            {
+                // En marche arrière, les deux pédales échangent leur rôle
+                currentAccelerationValue = pedaleFrein;
+                currentBrakeValue = pedaleAccelerateur;
+            }
         }
         // ---------------------------------------------------------------------------------
 
@@ -324,7 +376,7 @@ namespace Ezereal
                 {
                     if (currentAccelerationValue > 0f && currentSpeed > -maxReverseSpeed)
                     {
-                        currentAccelerationValue = 1; //Invert Acceleration value
+                        // Car VR : on garde la valeur de la gâchette (recul progressif) au lieu de forcer 1
 
                         if (driveType == DriveTypes.RWD)
                         {
@@ -463,12 +515,13 @@ namespace Ezereal
         {
             if (vehicleRB != null)
             {
-                if (currentAccelerationValue == 0 && currentBrakeValue == 0 && currentHandbrakeValue == 0)
+                // Car VR : ralentissementAuto remplace decelerationSpeed (0 = pas de freinage automatique)
+                if (ralentissementAuto > 0f && currentAccelerationValue == 0 && currentBrakeValue == 0 && currentHandbrakeValue == 0)
                 {
 #if UNITY_6000_0_OR_NEWER
-                    vehicleRB.linearVelocity = Vector3.Lerp(vehicleRB.linearVelocity, Vector3.zero, Time.deltaTime * decelerationSpeed);
+                    vehicleRB.linearVelocity = Vector3.Lerp(vehicleRB.linearVelocity, Vector3.zero, Time.deltaTime * ralentissementAuto);
 #else
-                    vehicleRB.velocity = Vector3.Lerp(vehicleRB.velocity, Vector3.zero, Time.deltaTime * decelerationSpeed);
+                    vehicleRB.velocity = Vector3.Lerp(vehicleRB.velocity, Vector3.zero, Time.deltaTime * ralentissementAuto);
 #endif
                 }
             }

@@ -98,6 +98,8 @@ namespace CarVR.EditorTools
             origin.RequestedTrackingOriginMode = XROrigin.TrackingOriginMode.Device;
             origin.CameraYOffset = 0f;
             EditorUtility.SetDirty(origin);
+            if (origin.GetComponent<CarVR.RecentrageVR>() == null)
+                Undo.AddComponent<CarVR.RecentrageVR>(xr); // vue remise dans l'axe de la voiture au lancement
 
             // 3. Pas de déplacement à pied dans la voiture : on coupe la locomotion et les collisions du joueur
             Transform locomotion = FindDeep(xr.transform, "Locomotion");
@@ -308,6 +310,24 @@ namespace CarVR.EditorTools
             Debug.Log("[Car VR] Scène BMW créée : " + BMWScene + " — " + removed + " composants MVC retirés, volant ±" + BMWSteeringWheelRotation +
                       "°, conducteur " + (driverAnimator != null ? "gardé (IK maison)" : "introuvable") +
                       ", Animator du volant " + (wheelAnimator != null ? "gardé" : "introuvable") + ".");
+        }
+
+        [MenuItem("Car VR/Ajouter le recentrage de la caméra VR")]
+        public static void AjouterRecentrageVR()
+        {
+            var origine = Object.FindFirstObjectByType<XROrigin>();
+            if (origine == null)
+            {
+                EditorUtility.DisplayDialog("Car VR", "Aucun XR Origin dans la scène ouverte.", "OK");
+                return;
+            }
+            var recentrage = origine.GetComponent<CarVR.RecentrageVR>();
+            if (recentrage == null) recentrage = Undo.AddComponent<CarVR.RecentrageVR>(origine.gameObject);
+            EditorUtility.SetDirty(recentrage);
+            EditorSceneManager.MarkSceneDirty(origine.gameObject.scene);
+            Selection.activeGameObject = origine.gameObject;
+            Debug.Log("[Car VR] Recentrage VR ajouté sur « " + origine.name + " » : vue remise dans l'axe au lancement, Y (manette gauche) ou C pour recentrer.");
+            EditorUtility.DisplayDialog("Car VR", "Recentrage ajouté sur « " + origine.name + " ».\nEnregistre la scène (Ctrl+S) pour le garder.", "OK");
         }
 
         [MenuItem("Car VR/Brancher l'aiguille du compteur")]
