@@ -140,8 +140,230 @@ namespace CarVR.EditorTools
         [MenuItem("Car VR/Replacer la caméra derrière le volant")]
         public static void ReplaceCamera() => SetupOpenScene();
 
+        // ------------------------------------------------------------------------------------------
+        // BMW M3 E46 (MVC) sur la physique Ezereal
+        // ------------------------------------------------------------------------------------------
+        const string BMWPrefab = "Assets/BxB Studio/MVC Getting Started/Prefabs/Vehicles/Cars/2005 BMW M3 GTR E46.prefab";
+        const string BMWScene = "Assets/Scenes/CarVR_BMW.unity";
+        const float BMWSteeringWheelRotation = 450f; // ±450°
+        static readonly string[] WheelNames = { "WheelFL", "WheelFR", "WheelRL", "WheelRR" };
+
+        /// <summary>
+        /// Copie la démo Ezereal dans Assets/Scenes/CarVR_BMW.unity, remplace la carrosserie du camion par la BMW de MVC
+        /// (sans aucun script MVC), garde le conducteur et l'Animator du volant, branche le contrôleur Ezereal
+        /// (ZQSD toujours actif via son PlayerInput) puis installe le XR Origin au volant.
+        /// </summary>
+        [MenuItem("Car VR/Créer la scène VR BMW")]
+        public static void CreateBMWScene()
+        {
+            if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
+
+            var bmwPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(BMWPrefab);
+            if (bmwPrefab == null)
+            {
+                EditorUtility.DisplayDialog("Car VR", "Prefab de la BMW introuvable :\n" + BMWPrefab, "OK");
+                return;
+            }
+
+            if (File.Exists(BMWScene))
+            {
+                if (!EditorUtility.DisplayDialog("Car VR", BMWScene + " existe déjà. La remplacer par une nouvelle scène ?", "Remplacer", "Annuler"))
+                    return;
+                AssetDatabase.DeleteAsset(BMWScene);
+            }
+
+            if (!AssetDatabase.CopyAsset(DemoScene, BMWScene))
+            {
+                EditorUtility.DisplayDialog("Car VR", "Impossible de copier la scène de démo :\n" + DemoScene, "OK");
+                return;
+            }
+
+            var scene = EditorSceneManager.OpenScene(BMWScene);
+
+            var car = Object.FindFirstObjectByType<EzerealCarController>();
+            if (car == null || car.vehicleRB == null || car.frontLeftWheelCollider == null)
+            {
+                EditorUtility.DisplayDialog("Car VR", "Le contrôleur Ezereal du camion est introuvable dans la démo.", "OK");
+                return;
+            }
+
+            // 0. On "déprefabise" le camion pour pouvoir retirer sa carrosserie et garder son cerveau (PlayerInput + EzerealCarController)
+            GameObject truckPrefabRoot = PrefabUtility.GetOutermostPrefabInstanceRoot(car.gameObject);
+            if (truckPrefabRoot != null)
+                PrefabUtility.UnpackPrefabInstance(truckPrefabRoot, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+
+            Transform truckBody = car.vehicleRB.transform;
+            Vector3 spawnPos = truckBody.position + truckBody.up * 0.15f;
+            Quaternion spawnRot = truckBody.rotation;
+            WheelCollider wheelTemplate = car.frontLeftWheelCollider;
+
+            // 1. La BMW, complètement détachée de son prefab
+            var bmw = (GameObject)PrefabUtility.InstantiatePrefab(bmwPrefab, scene);
+            PrefabUtility.UnpackPrefabInstance(bmw, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+            bmw.name = "BMW M3 E46 (Ezereal VR)";
+            bmw.transform.SetPositionAndRotation(spawnPos, spawnRot);
+            SetLayerRecursively(bmw, 0); // calques MVC -> Default (évite les réglages de collisions MVC)
+
+            // 2. On retire tout le code MVC (DLL) : la BMW ne garde que ses modèles, ses colliders et ses Animators
+            int removed = StripMVCComponents(bmw);
+
+            // 3. Rigidbody
+            var rb = bmw.GetComponent<Rigidbody>();
+            if (rb == null) rb = bmw.AddComponent<Rigidbody>();
+            rb.isKinematic = false;
+            rb.useGravity = true;
+            rb.interpolation = RigidbodyInterpolation.Interpolate;
+            rb.linearDamping = 0f;
+            rb.angularDamping = 0.05f;
+            if (rb.mass < 500f) rb.mass = 1200f;
+            rb.centerOfMass = new Vector3(0f, 0.35f, 0f); // centre de gravité bas : moins de tonneaux
+
+            // 4. Roues : vrais WheelColliders Unity, réglés comme ceux du camion Ezereal
+            Transform colliderRoot = bmw.transform.Find("WheelColliders");
+            Transform meshRoot = bmw.transform.Find("WheelTransforms");
+            var colliders = new WheelCollider[4];
+            var meshes = new Transform[4];
+            for (int i = 0; i < 4; i++)
+            {
+                Transform colT = colliderRoot != null ? FindDeep(colliderRoot, WheelNames[i]) : null;
+                Transform meshT = meshRoot != null ? FindDeep(meshRoot, WheelNames[i]) : null;
+                if (colT == null || meshT == null)
+                {
+                    EditorUtility.DisplayDialog("Car VR", "Roue " + WheelNames[i] + " introuvable dans la BMW.", "OK");
+                    return;
+                }
+
+                var wc = colT.GetComponent<WheelCollider>();
+                if (wc == null) wc = colT.gameObject.AddComponent<WheelCollider>();
+                UnityEditorInternal.ComponentUtility.CopyComponent(wheelTemplate);
+                UnityEditorInternal.ComponentUtility.PasteComponentValues(wc);
+                wc.radius = WheelRadius(meshT, wheelTemplate.radius);
+                colliders[i] = wc;
+
+                // Pivot neutre : Ezereal impose la rotation du WheelCollider au mesh, le mesh garde ainsi son orientation d'origine
+                var pivot = new GameObject(WheelNames[i] + " (Ezereal)").transform;
+                pivot.SetParent(meshT.parent, false);
+                pivot.SetPositionAndRotation(meshT.position, bmw.transform.rotation);
+                meshT.SetParent(pivot, true);
+                meshes[i] = pivot;
+            }
+
+            // 5. Volant + son Animator (gardé : il place les mains du conducteur)
+            Transform steeringWheel = FindDeep(bmw.transform, "SteeringWheel");
+            Animator wheelAnimator = steeringWheel != null ? steeringWheel.GetComponent<Animator>() : null;
+
+            // 6. Conducteur gardé : IK maison à la place du script MVC
+            Transform driver = bmw.transform.Find("Driver");
+            Animator driverAnimator = driver != null ? driver.GetComponentInChildren<Animator>(true) : null;
+            if (driverAnimator != null)
+            {
+                var ik = driverAnimator.GetComponent<CarVR.CarVRDriverIK>();
+                if (ik == null) ik = driverAnimator.gameObject.AddComponent<CarVR.CarVRDriverIK>();
+                if (steeringWheel != null)
+                {
+                    ik.leftHandTarget = FindDeep(steeringWheel, "LeftHandPivot");
+                    ik.rightHandTarget = FindDeep(steeringWheel, "RightHandPivot");
+                }
+                ik.leftFootTarget = FindDeep(bmw.transform, "LeftFootPivot");
+                ik.rightFootTarget = FindDeep(bmw.transform, "RightFootPivot");
+                EditorUtility.SetDirty(ik);
+            }
+
+            // 7. Le cerveau Ezereal pilote maintenant la BMW
+            var so = new SerializedObject(car);
+            so.FindProperty("vehicleRB").objectReferenceValue = rb;
+            so.FindProperty("frontLeftWheelCollider").objectReferenceValue = colliders[0];
+            so.FindProperty("frontRightWheelCollider").objectReferenceValue = colliders[1];
+            so.FindProperty("rearLeftWheelCollider").objectReferenceValue = colliders[2];
+            so.FindProperty("rearRightWheelCollider").objectReferenceValue = colliders[3];
+            so.FindProperty("frontLeftWheelMesh").objectReferenceValue = meshes[0];
+            so.FindProperty("frontRightWheelMesh").objectReferenceValue = meshes[1];
+            so.FindProperty("rearLeftWheelMesh").objectReferenceValue = meshes[2];
+            so.FindProperty("rearRightWheelMesh").objectReferenceValue = meshes[3];
+            so.FindProperty("steeringWheel").objectReferenceValue = steeringWheel;
+            so.FindProperty("steeringWheelAnimator").objectReferenceValue = wheelAnimator;
+            so.FindProperty("maxSteeringWheelRotation").floatValue = BMWSteeringWheelRotation;
+            // Ces scripts pilotaient les phares / sons / adhérence du camion : ils n'ont plus de cible
+            so.FindProperty("ezerealLightController").objectReferenceValue = null;
+            so.FindProperty("ezerealSoundController").objectReferenceValue = null;
+            so.FindProperty("ezerealWheelFrictionController").objectReferenceValue = null;
+            so.FindProperty("currentGearTMP_Dashboard").objectReferenceValue = null;
+            so.FindProperty("currentSpeedTMP_Dashboard").objectReferenceValue = null;
+            so.ApplyModifiedPropertiesWithoutUndo();
+
+            // PlayerInput envoie aussi ses messages (phares, etc.) aux composants désactivés : on les retire
+            foreach (var c in Object.FindObjectsByType<EzerealLightController>(FindObjectsInactive.Include, FindObjectsSortMode.None)) Object.DestroyImmediate(c);
+            foreach (var c in Object.FindObjectsByType<EzerealSoundController>(FindObjectsInactive.Include, FindObjectsSortMode.None)) Object.DestroyImmediate(c);
+            foreach (var c in Object.FindObjectsByType<EzerealWheelFrictionController>(FindObjectsInactive.Include, FindObjectsSortMode.None)) Object.DestroyImmediate(c);
+
+            // 8. Le camion disparaît (son cerveau, son UI et les caméras de la démo restent)
+            Object.DestroyImmediate(truckBody.gameObject);
+
+            // 9. XR Origin au volant (même menu que pour le camion)
+            SetupOpenScene();
+
+            Debug.Log("[Car VR] Scène BMW créée : " + BMWScene + " — " + removed + " composants MVC retirés, volant ±" + BMWSteeringWheelRotation +
+                      "°, conducteur " + (driverAnimator != null ? "gardé (IK maison)" : "introuvable") +
+                      ", Animator du volant " + (wheelAnimator != null ? "gardé" : "introuvable") + ".");
+        }
+
+        static bool IsMVCType(System.Type t)
+        {
+            string ns = t.Namespace ?? "";
+            string asm = t.Assembly.GetName().Name ?? "";
+            return ns.StartsWith("MVC") || asm.StartsWith("MVC") || ns.StartsWith("Utilities") || asm.StartsWith("Utilities") ||
+                   asm.IndexOf("bxbstudio", System.StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        static int StripMVCComponents(GameObject root)
+        {
+            int removed = 0;
+            var types = new System.Collections.Generic.HashSet<string>();
+            for (int pass = 0; pass < 5; pass++) // plusieurs passes à cause des [RequireComponent] entre scripts MVC
+            {
+                bool any = false;
+                foreach (var mb in root.GetComponentsInChildren<MonoBehaviour>(true))
+                {
+                    if (mb == null || !IsMVCType(mb.GetType())) continue;
+                    string n = mb.GetType().FullName;
+                    Object.DestroyImmediate(mb);
+                    if (mb == null) { removed++; types.Add(n); any = true; }
+                }
+                if (!any) break;
+            }
+            foreach (var t in root.GetComponentsInChildren<Transform>(true))
+                removed += GameObjectUtility.RemoveMonoBehavioursWithMissingScript(t.gameObject);
+            Debug.Log("[Car VR] Scripts MVC retirés de la BMW : " + string.Join(", ", types));
+            return removed;
+        }
+
+        static float WheelRadius(Transform wheelMesh, float fallback)
+        {
+            var renderers = wheelMesh.GetComponentsInChildren<Renderer>(true);
+            if (renderers.Length == 0) return fallback;
+            Bounds b = renderers[0].bounds;
+            foreach (var r in renderers) b.Encapsulate(r.bounds);
+            float radius = b.extents.y;
+            return radius > 0.15f && radius < 0.7f ? radius : fallback;
+        }
+
+        static void SetLayerRecursively(GameObject go, int layer)
+        {
+            foreach (var t in go.GetComponentsInChildren<Transform>(true)) t.gameObject.layer = layer;
+        }
+
         static void PlaceBehindWheel(Transform xr, EzerealCarController car, Transform carRoot)
         {
+            // BMW : point de vue conducteur prévu par le modèle (tête du conducteur)
+            Transform firstPerson = FindDeep(carRoot, "First Person Pivot");
+            if (firstPerson != null && !firstPerson.IsChildOf(xr))
+            {
+                Undo.RecordObject(xr, "Car VR");
+                xr.position = firstPerson.position;
+                xr.rotation = carRoot.rotation;
+                return;
+            }
+
             Transform wheel = car.SteeringWheel;
             if (wheel == null) return;
             Undo.RecordObject(xr, "Car VR");

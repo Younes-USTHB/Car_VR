@@ -48,7 +48,7 @@ namespace Ezereal
         public float steeringSpeed = 5f; // 0.5f default
         public float stopThreshold = 1f; // 1f default. At what speed car will make a full stop
         public float decelerationSpeed = 0.5f; // 0.5f default
-        public float maxSteeringWheelRotation = 360f; // 360 for real steering wheel. 120 would be more suitable for racing.
+        public float maxSteeringWheelRotation = 450f; // Car VR : ±450° (1,25 tour de chaque côté). 360 for real steering wheel. 120 would be more suitable for racing.
 
         [Header("Drive Type")]
         public DriveTypes driveType = DriveTypes.RWD;
@@ -85,9 +85,61 @@ namespace Ezereal
         [SerializeField] bool vrSteeringActive = false;
         bool brakeLightsOn = false;
 
+        [Header("Car VR (volant)")]
+        [Tooltip("Animator optionnel du volant (BMW MVC) : il place les mains du conducteur. On lui envoie l'angle du volant.")]
+        public Animator steeringWheelAnimator;
+        [Tooltip("Paramètre float de l'Animator du volant (degrés, -180..180).")]
+        public string steeringWheelAnimatorParameter = "Angle";
+        [Tooltip("1 = angle positif de l'Animator quand on tourne à droite. Mettre -1 si les mains du conducteur partent du mauvais côté.")]
+        public float steeringWheelAnimatorSign = 1f;
+
+        Quaternion steeringWheelBaseRotation = Quaternion.identity;
+        float steeringWheelZSignForRight = -1f; // signe de la rotation autour du Z local du volant quand on tourne à droite
+        int steeringWheelAnimatorHash;
+        bool hasSteeringWheelAnimatorParameter;
+
         public Transform SteeringWheel => steeringWheel;
         public float MaxSteeringWheelRotation => maxSteeringWheelRotation;
         public bool VRSteeringActive => vrSteeringActive;
+        /// <summary>-1 ou 1 : signe de la rotation autour du Z local du volant qui correspond à "tourner à droite".</summary>
+        public float SteeringWheelZSignForRight => steeringWheelZSignForRight;
+
+        /// <summary>
+        /// Tourne le volant de "localZDegrees" autour de son axe (Z local), par-dessus son orientation d'origine,
+        /// et met à jour l'Animator du volant (position des mains du conducteur).
+        /// </summary>
+        public void ApplySteeringWheelRotation(float localZDegrees)
+        {
+            if (steeringWheel == null) return;
+            steeringWheel.localRotation = steeringWheelBaseRotation * Quaternion.AngleAxis(localZDegrees, Vector3.forward);
+
+            if (steeringWheelAnimator != null && hasSteeringWheelAnimatorParameter)
+            {
+                // L'Animator va de -180 à 180 (180 et -180 = même pose) : on replie l'angle pour aller jusqu'à ±450°
+                float rightAngle = localZDegrees * steeringWheelZSignForRight;
+                steeringWheelAnimator.SetFloat(steeringWheelAnimatorHash, Mathf.DeltaAngle(0f, rightAngle * steeringWheelAnimatorSign));
+            }
+        }
+
+        void InitSteeringWheel()
+        {
+            if (steeringWheel == null) return;
+            steeringWheelBaseRotation = steeringWheel.localRotation;
+
+            // Volant dont l'axe Z pointe vers l'avant de la voiture : tourner à droite = rotation négative (convention Ezereal).
+            // Axe Z vers le conducteur : c'est l'inverse.
+            Transform body = vehicleRB != null ? vehicleRB.transform : transform;
+            steeringWheelZSignForRight = Vector3.Dot(steeringWheel.forward, body.forward) >= 0f ? -1f : 1f;
+
+            hasSteeringWheelAnimatorParameter = false;
+            if (steeringWheelAnimator != null && !string.IsNullOrEmpty(steeringWheelAnimatorParameter))
+            {
+                steeringWheelAnimatorHash = Animator.StringToHash(steeringWheelAnimatorParameter);
+                foreach (var p in steeringWheelAnimator.parameters)
+                    if (p.nameHash == steeringWheelAnimatorHash && p.type == AnimatorControllerParameterType.Float)
+                        hasSteeringWheelAnimatorParameter = true;
+            }
+        }
 
         /// <summary>Gâchettes VR (0..1). Combinées avec le clavier (on prend la plus forte).</summary>
         public void SetVRPedals(float acceleration, float brake)
@@ -103,11 +155,12 @@ namespace Ezereal
             vrSteerValue = Mathf.Clamp(steer, -1f, 1f);
         }
 
-        /// <summary>Rotation actuelle du volant (degrés autour de son axe), déduite de l'angle des roues.</summary>
+        /// <summary>Rotation actuelle du volant (degrés autour de son Z local), déduite de l'angle des roues.</summary>
         public float GetSteeringWheelRotationFromWheels()
         {
             float normalized = Mathf.Clamp(currentSteerAngle, -maxSteerAngle, maxSteerAngle);
-            return Mathf.Lerp(maxSteeringWheelRotation, -maxSteeringWheelRotation, (normalized + maxSteerAngle) / (2 * maxSteerAngle));
+            float rightAngle = normalized / Mathf.Max(0.01f, maxSteerAngle) * maxSteeringWheelRotation;
+            return rightAngle * steeringWheelZSignForRight;
         }
 
         public void ShiftUp() => OnUpShift();
@@ -137,6 +190,8 @@ namespace Ezereal
             rearLeftWheelCollider,
             rearRightWheelCollider,
             };
+
+            InitSteeringWheel(); // Car VR
 
             if (ezerealLightController == null)
             {
@@ -523,6 +578,7 @@ namespace Ezereal
 
         private void UpdateWheel(WheelCollider col, Transform mesh)
         {
+            if (col == null || mesh == null) return;
             col.GetWorldPose(out Vector3 position, out Quaternion rotation);
             mesh.SetPositionAndRotation(position, rotation);
         }
@@ -531,33 +587,31 @@ namespace Ezereal
         void RotateSteeringWheel()
         {
             if (vrSteeringActive) return; // Car VR : c'est le script VR (les mains) qui fait tourner le volant
+            if (steeringWheel == null) return;
 
-            float currentXAngle = steeringWheel.transform.localEulerAngles.x; // Maximum steer angle in degrees
-
-            // Calculate the rotation based on the steer angle
+            // Car VR : rotation par-dessus l'orientation d'origine du volant (marche aussi pour un volant pivoté, comme celui de la BMW)
             float normalizedSteerAngle = Mathf.Clamp(frontLeftWheelCollider.steerAngle, -maxSteerAngle, maxSteerAngle);
-            float rotation = Mathf.Lerp(maxSteeringWheelRotation, -maxSteeringWheelRotation, (normalizedSteerAngle + maxSteerAngle) / (2 * maxSteerAngle));
-
-            // Set the local rotation of the steering wheel
-            steeringWheel.localRotation = Quaternion.Euler(currentXAngle, 0, rotation);
+            float rightAngle = normalizedSteerAngle / Mathf.Max(0.01f, maxSteerAngle) * maxSteeringWheelRotation;
+            ApplySteeringWheelRotation(rightAngle * steeringWheelZSignForRight);
         }
 
         void UpdateGearText(string gear)
         {
-            currentGearTMP_UI.text = gear;
-            currentGearTMP_Dashboard.text = gear;
+            if (currentGearTMP_UI != null) currentGearTMP_UI.text = gear;
+            if (currentGearTMP_Dashboard != null) currentGearTMP_Dashboard.text = gear;
         }
 
         void UpdateSpeedText(float speed)
         {
             speed = Mathf.Abs(speed);
 
-            currentSpeedTMP_UI.text = speed.ToString("F0");
-            currentSpeedTMP_Dashboard.text = speed.ToString("F0");
+            if (currentSpeedTMP_UI != null) currentSpeedTMP_UI.text = speed.ToString("F0");
+            if (currentSpeedTMP_Dashboard != null) currentSpeedTMP_Dashboard.text = speed.ToString("F0");
         }
 
         void UpdateAccelerationSlider()
         {
+            if (accelerationSlider == null) return;
             if (currentGear == AutomaticGears.Drive || currentGear == AutomaticGears.Reverse)
             {
                 accelerationSlider.value = Mathf.Lerp(accelerationSlider.value, currentAccelerationValue, Time.deltaTime * 15f);
