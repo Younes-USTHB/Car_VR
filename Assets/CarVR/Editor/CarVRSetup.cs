@@ -299,12 +299,52 @@ namespace CarVR.EditorTools
             // 8. Le camion disparaît (son cerveau, son UI et les caméras de la démo restent)
             Object.DestroyImmediate(truckBody.gameObject);
 
+            // 8 bis. Aiguille du compteur de vitesse animée (celle de MVC était figée sans son script)
+            BrancherAiguilleCompteur(bmw.transform, car, false);
+
             // 9. XR Origin au volant (même menu que pour le camion)
             SetupOpenScene();
 
             Debug.Log("[Car VR] Scène BMW créée : " + BMWScene + " — " + removed + " composants MVC retirés, volant ±" + BMWSteeringWheelRotation +
                       "°, conducteur " + (driverAnimator != null ? "gardé (IK maison)" : "introuvable") +
                       ", Animator du volant " + (wheelAnimator != null ? "gardé" : "introuvable") + ".");
+        }
+
+        [MenuItem("Car VR/Brancher l'aiguille du compteur")]
+        public static void BrancherAiguilleCompteurMenu()
+        {
+            var voiture = Object.FindFirstObjectByType<EzerealCarController>();
+            if (voiture == null || voiture.vehicleRB == null)
+            {
+                EditorUtility.DisplayDialog("Car VR", "Aucune voiture Ezereal dans la scène ouverte.", "OK");
+                return;
+            }
+            BrancherAiguilleCompteur(voiture.vehicleRB.transform, voiture, true);
+        }
+
+        /// <summary>Ajoute AiguilleCompteur sur le pivot "SpeedNeedle (1)" de la BMW (ou le règle s'il y est déjà).</summary>
+        static void BrancherAiguilleCompteur(Transform racineVoiture, EzerealCarController voiture, bool afficherMessage)
+        {
+            Transform pivot = FindDeep(racineVoiture, "SpeedNeedle (1)");
+            if (pivot == null) pivot = FindDeep(racineVoiture, "SpeedNeedle");
+            if (pivot == null)
+            {
+                if (afficherMessage) EditorUtility.DisplayDialog("Car VR", "Pivot d'aiguille \"SpeedNeedle\" introuvable dans la voiture.", "OK");
+                return;
+            }
+
+            var aiguille = pivot.GetComponent<CarVR.AiguilleCompteur>();
+            if (aiguille == null) aiguille = Undo.AddComponent<CarVR.AiguilleCompteur>(pivot.gameObject);
+            Undo.RecordObject(aiguille, "Car VR");
+            aiguille.voiture = voiture;
+            EditorUtility.SetDirty(aiguille);
+            EditorSceneManager.MarkSceneDirty(pivot.gameObject.scene);
+            Selection.activeGameObject = pivot.gameObject;
+
+            Debug.Log("[Car VR] Aiguille du compteur branchée sur « " + pivot.name + " » (0 km/h = " + aiguille.angleVitesseZero +
+                      "°, " + aiguille.vitesseMaxCadran + " km/h = " + aiguille.angleVitesseMax + "°).");
+            if (afficherMessage)
+                EditorUtility.DisplayDialog("Car VR", "Aiguille du compteur branchée sur « " + pivot.name + " ».\nEnregistre la scène (Ctrl+S) pour la garder.", "OK");
         }
 
         static bool IsMVCType(System.Type t)
