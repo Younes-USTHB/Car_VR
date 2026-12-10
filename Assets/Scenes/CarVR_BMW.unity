@@ -26258,14 +26258,26 @@ MonoBehaviour:
   car: {fileID: 7114275331413225721}
   leftHand: {fileID: 1869835408}
   rightHand: {fileID: 1869835406}
-  grabRadius: 0.35
+  axeDuVolant: 2
+  distanceAxeMin: -0.1
+  distanceAxeMax: 0.04
+  distanceCentreMin: 0.13
+  distanceCentreMax: 0.22
+  margeLacher: 0.03
+  afficherIndicateurs: 1
+  tailleIndicateur: 0.03
+  couleurHorsZone: {r: 0.89, g: 0.29, b: 0.29, a: 1}
+  couleurDansZone: {r: 0.39, g: 0.6, b: 0.13, a: 1}
+  couleurTientVolant: {r: 0.22, g: 0.54, b: 0.87, a: 1}
+  afficherPanneauDistances: 1
+  positionPanneau: {x: 0, y: 0.12, z: 0.45}
   gripThreshold: 0.5
   gearButtons: 1
   throttle: 0
   brake: 0
   leftHolding: 0
   rightHolding: 0
-  wheelRotation: 0
+  wheelRotation: -39.04706
 --- !u!1 &6977330859357936807
 GameObject:
   m_ObjectHideFlags: 0
